@@ -1,0 +1,38 @@
+# Spring Boot configuration. Values can be overridden by environment variables
+# or config/.env (loaded at startup — see DotEnvLoader).
+#
+# Multipart size limits are applied in MultipartConfiguration from AppProperties
+# so the logical file-size cap (MAX_FILE_SIZE_MB) stays in one place.
+server:
+  port: ${APP_PORT:8080}
+  address: ${APP_HOST:0.0.0.0}
+  tomcat:
+    # Let the app map oversized bodies to HTTP 413 instead of aborting the connection.
+    max-swallow-size: -1
+
+spring:
+  application:
+    name: file-upload-server
+  servlet:
+    multipart:
+      enabled: true
+      file-size-threshold: 0
+  datasource:
+    url: jdbc:sqlite:${METADATA_DB:./data/files.db}
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      maximum-pool-size: 4
+      connection-init-sql: PRAGMA busy_timeout=5000
+
+app:
+  max-file-size-mb: ${MAX_FILE_SIZE_MB:100}
+  storage-dir: ${STORAGE_DIR:./storage/files}
+  temp-dir: ${TEMP_DIR:./storage/temp}
+  metadata-backend: ${METADATA_BACKEND:sqlite}
+  metadata-db: ${METADATA_DB:./data/files.db}
+  encryption-enabled: ${ENCRYPTION_ENABLED:true}
+  encryption-key: ${ENCRYPTION_KEY:}
+
+logging:
+  level:
+    com.fileserver: INFO
