@@ -1,0 +1,20 @@
+.git
+.idea
+.vscode
+# Allow the pre-built fat JAR from ./package.sh into the image.
+target/*
+!target/*.jar
+dist
+logs
+data
+storage/files/*
+storage/temp/*
+!storage/files/.gitkeep
+!storage/temp/.gitkeep
+config/.env
+*.md
+prompts
+src
+pom.xml
+**/.DS_Store
+**/server.pid

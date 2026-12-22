@@ -1,0 +1,129 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: file-upload-server
+  namespace: perf-home-lab
+  labels:
+    app.kubernetes.io/name: file-upload-server
+    app.kubernetes.io/part-of: perf-home-lab
+spec:
+  # SQLite + local disk: keep a single replica.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: file-upload-server
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: file-upload-server
+        app.kubernetes.io/part-of: perf-home-lab
+    spec:
+      securityContext:
+        fsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: file-upload-server
+          image: 192.168.88.10:5001/file-upload-server:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: jmx
+              containerPort: 9010
+              protocol: TCP
+          env:
+            - name: APP_HOST
+              value: "0.0.0.0"
+            - name: APP_PORT
+              value: "8080"
+            - name: MAX_FILE_SIZE_MB
+              value: "100"
+            - name: STORAGE_DIR
+              value: /opt/file-upload-server/storage/files
+            - name: TEMP_DIR
+              value: /opt/file-upload-server/storage/temp
+            - name: METADATA_BACKEND
+              value: sqlite
+            - name: METADATA_DB
+              value: /opt/file-upload-server/data/files.db
+            - name: ENCRYPTION_ENABLED
+              value: "true"
+            - name: ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: file-upload-secrets
+                  key: ENCRYPTION_KEY
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: JMX_ENABLED
+              value: "true"
+            - name: JMX_PORT
+              value: "9010"
+            - name: JMX_RMI_PORT
+              value: "9010"
+            - name: JMX_AUTHENTICATE
+              value: "false"
+            - name: JMX_SSL
+              value: "false"
+            - name: JMX_LOCAL_ONLY
+              value: "false"
+            # Pod IP for in-cluster / routable-pod-network VisualVM.
+            # For kubectl port-forward from a laptop, use:
+            #   kubectl -n perf-home-lab set env deploy/file-upload-server JMX_HOSTNAME=127.0.0.1
+            # or port-forward and connect to localhost:9010 after setting JMX_HOSTNAME=127.0.0.1.
+            - name: JMX_HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: GC_LOG_ENABLED
+              value: "true"
+            - name: GC_LOG_FILE
+              value: /opt/file-upload-server/logs/gc.log
+            - name: GC_LOG_FILE_COUNT
+              value: "10"
+            - name: GC_LOG_FILE_SIZE
+              value: 10M
+            - name: GC_LOG_STDOUT
+              value: "true"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 40
+            periodSeconds: 20
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: storage
+              mountPath: /opt/file-upload-server/storage
+            - name: data
+              mountPath: /opt/file-upload-server/data
+            - name: logs
+              mountPath: /opt/file-upload-server/logs
+      volumes:
+        - name: storage
+          emptyDir: {}
+        - name: data
+          emptyDir: {}
+        - name: logs
+          emptyDir: {}

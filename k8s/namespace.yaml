@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: perf-home-lab
+  labels:
+    app.kubernetes.io/name: file-upload-server
+    app.kubernetes.io/part-of: perf-home-lab

@@ -109,6 +109,11 @@ mkdir -p \
 cp -a "${SRC_JAR}" "${STAGING}/lib/${APP_JAR_NAME}"
 cp -a "${ROOT}/config/.env.example" "${STAGING}/config/.env.example"
 cp -a "${ROOT}/config/.env.example" "${STAGING}/config/.env"
+mkdir -p "${STAGING}/scripts"
+cp -a "${ROOT}/scripts/jmx_opts.sh" "${STAGING}/scripts/jmx_opts.sh"
+cp -a "${ROOT}/start_server.sh" "${STAGING}/start_server.sh"
+cp -a "${ROOT}/stop_server.sh" "${STAGING}/stop_server.sh"
+cp -a "${ROOT}/run.sh" "${STAGING}/run.sh"
 touch "${STAGING}/storage/files/.gitkeep" "${STAGING}/storage/temp/.gitkeep" "${STAGING}/data/.gitkeep"
 if [[ -f "${ROOT}/openapi.yaml" ]]; then
   cp -a "${ROOT}/openapi.yaml" "${STAGING}/openapi.yaml"
@@ -128,192 +133,6 @@ build_arch=${ARCH}
 java_build=$(java -version 2>&1 | head -n 1)
 jar=lib/${APP_JAR_NAME}
 runtime_requirement=Java 25+ (JRE or JDK) on PATH
-EOF
-
-# Shared helpers embedded in every runtime script.
-read -r -d '' RUNTIME_COMMON <<'COMMON' || true
-ROOT="$(cd "$(dirname "$0")" && pwd)"
-cd "$ROOT"
-
-APP_JAR=""
-for candidate in "${ROOT}/lib"/file-upload-server-*.jar; do
-  if [[ -f "${candidate}" ]]; then
-    APP_JAR="${candidate}"
-    break
-  fi
-done
-
-die() { echo "Error: $*" >&2; exit 1; }
-
-require_java() {
-  command -v java >/dev/null 2>&1 || die \
-    "Java 25+ runtime not found. Install a JRE/JDK 25 and ensure 'java' is on PATH."
-  local ver
-  ver="$(java -version 2>&1 | sed -n 's/.*version "\([0-9][0-9]*\).*/\1/p' | head -n 1)"
-  if [[ -z "${ver}" ]]; then
-    die "Could not parse 'java -version'. Install Java 25+."
-  fi
-  if [[ "${ver}" -lt 25 ]]; then
-    die "Java 25 or newer is required (found major version ${ver})."
-  fi
-}
-
-load_env() {
-  if [[ -f "${ROOT}/config/.env" ]]; then
-    set -a
-    # shellcheck disable=SC1091
-    source "${ROOT}/config/.env"
-    set +a
-  fi
-}
-
-ensure_env_file() {
-  mkdir -p "${ROOT}/config"
-  if [[ ! -f "${ROOT}/config/.env" ]]; then
-    if [[ -f "${ROOT}/config/.env.example" ]]; then
-      cp "${ROOT}/config/.env.example" "${ROOT}/config/.env"
-      echo "Created config/.env from config/.env.example"
-    else
-      die "Missing config/.env and config/.env.example"
-    fi
-  fi
-  if grep -q 'replace-with-64-hex-characters' "${ROOT}/config/.env" 2>/dev/null; then
-    local key
-    if command -v openssl >/dev/null 2>&1; then
-      key="$(openssl rand -hex 32)"
-    else
-      key="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
-    fi
-    local tmp
-    tmp="$(mktemp)"
-    sed "s/replace-with-64-hex-characters/${key}/" "${ROOT}/config/.env" > "${tmp}"
-    mv "${tmp}" "${ROOT}/config/.env"
-    echo "Generated ENCRYPTION_KEY in config/.env (keep this file private)."
-  fi
-}
-
-ensure_runtime_dirs() {
-  load_env
-  mkdir -p \
-    "${ROOT}/logs" \
-    "${STORAGE_DIR:-${ROOT}/storage/files}" \
-    "${TEMP_DIR:-${ROOT}/storage/temp}"
-  local db="${METADATA_DB:-${ROOT}/data/files.db}"
-  mkdir -p "$(dirname "${db}")"
-}
-COMMON
-
-cat >"${STAGING}/start_server.sh" <<EOF
-#!/usr/bin/env bash
-# Background startup. Host requirement: Java 25+ runtime only.
-set -euo pipefail
-
-${RUNTIME_COMMON}
-
-require_java
-[[ -n "\${APP_JAR}" && -f "\${APP_JAR}" ]] || die "Runnable JAR not found under lib/"
-
-PID_FILE="\${ROOT}/server.pid"
-LOG_DIR="\${ROOT}/logs"
-OUT_LOG="\${LOG_DIR}/server.log"
-
-ensure_env_file
-ensure_runtime_dirs
-load_env
-
-HOST="\${APP_HOST:-0.0.0.0}"
-PORT="\${APP_PORT:-8080}"
-
-if [[ -f "\${PID_FILE}" ]]; then
-  existing_pid="\$(cat "\${PID_FILE}" 2>/dev/null || true)"
-  if [[ -n "\${existing_pid}" ]] && kill -0 "\${existing_pid}" 2>/dev/null; then
-    echo "Server already running (pid \${existing_pid}). Stop it with ./stop_server.sh first." >&2
-    exit 1
-  fi
-  rm -f "\${PID_FILE}"
-fi
-
-nohup java --enable-native-access=ALL-UNNAMED -jar "\${APP_JAR}" \\
-  --server.address="\${HOST}" --server.port="\${PORT}" \\
-  >> "\${OUT_LOG}" 2>&1 &
-echo \$! > "\${PID_FILE}"
-
-sleep 0.5
-if ! kill -0 "\$(cat "\${PID_FILE}")" 2>/dev/null; then
-  echo "Failed to start server. Check \${OUT_LOG}." >&2
-  rm -f "\${PID_FILE}"
-  exit 1
-fi
-
-echo "Server started (pid \$(cat "\${PID_FILE}")) on \${HOST}:\${PORT}"
-echo "Log: \${OUT_LOG}"
-EOF
-
-cat >"${STAGING}/stop_server.sh" <<'EOF'
-#!/usr/bin/env bash
-# Stop the process started by ./start_server.sh.
-set -euo pipefail
-
-ROOT="$(cd "$(dirname "$0")" && pwd)"
-cd "$ROOT"
-
-PID_FILE="${ROOT}/server.pid"
-
-if [[ ! -f "${PID_FILE}" ]]; then
-  echo "No PID file found at ${PID_FILE}. Server does not appear to be running."
-  exit 0
-fi
-
-pid="$(cat "${PID_FILE}" 2>/dev/null || true)"
-if [[ -z "${pid}" ]]; then
-  echo "PID file is empty. Removing ${PID_FILE}."
-  rm -f "${PID_FILE}"
-  exit 0
-fi
-
-if ! kill -0 "${pid}" 2>/dev/null; then
-  echo "Process ${pid} is not running. Removing stale PID file."
-  rm -f "${PID_FILE}"
-  exit 0
-fi
-
-echo "Stopping server (pid ${pid})..."
-kill -TERM "${pid}"
-
-for _ in $(seq 1 20); do
-  if ! kill -0 "${pid}" 2>/dev/null; then
-    rm -f "${PID_FILE}"
-    echo "Server stopped."
-    exit 0
-  fi
-  sleep 0.25
-done
-
-echo "Server did not exit after TERM; sending KILL..."
-kill -KILL "${pid}" 2>/dev/null || true
-rm -f "${PID_FILE}"
-echo "Server stopped."
-EOF
-
-cat >"${STAGING}/run.sh" <<EOF
-#!/usr/bin/env bash
-# Foreground server. Host requirement: Java 25+ runtime only.
-set -euo pipefail
-
-${RUNTIME_COMMON}
-
-require_java
-[[ -n "\${APP_JAR}" && -f "\${APP_JAR}" ]] || die "Runnable JAR not found under lib/"
-
-ensure_env_file
-ensure_runtime_dirs
-load_env
-
-HOST="\${APP_HOST:-0.0.0.0}"
-PORT="\${APP_PORT:-8080}"
-
-exec java --enable-native-access=ALL-UNNAMED -jar "\${APP_JAR}" \\
-  --server.address="\${HOST}" --server.port="\${PORT}"
 EOF
 
 cat >"${STAGING}/DEPLOY.md" <<EOF
@@ -378,6 +197,9 @@ See \`config/.env\`:
 - \`STORAGE_DIR\` / \`TEMP_DIR\`
 - \`METADATA_DB\`
 - \`ENCRYPTION_ENABLED\` / \`ENCRYPTION_KEY\`
+- \`JMX_ENABLED\` / \`JMX_PORT\` / \`JMX_HOSTNAME\` (jconsole / jvisualvm)
+
+JMX listens on port 9010 by default (same port for JMX and RMI).
 EOF
 
 chmod +x \

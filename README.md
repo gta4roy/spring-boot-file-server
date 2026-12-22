@@ -82,6 +82,12 @@ creates storage directories, and runs `mvn package`.
 | `METADATA_DB` | `./data/files.db` | SQLite database path |
 | `ENCRYPTION_ENABLED` | `true` | Allow `encrypt=true` uploads |
 | `ENCRYPTION_KEY` | _(required when enabled)_ | 32-byte key as 64 hex chars |
+| `JMX_ENABLED` | `true` | Expose JMX for jconsole / jvisualvm |
+| `JMX_PORT` | `9010` | JMX listen port (also used as RMI port) |
+| `JMX_HOSTNAME` | pod IP / hostname | RMI stub hostname; set to `status.podIP` in Kubernetes |
+| `GC_LOG_ENABLED` | `true` | JVM GC logging (`-Xlog:gc*`) on start |
+| `GC_LOG_FILE` | `./logs/gc.log` | Rotating GC log path |
+| `GC_LOG_STDOUT` | `false` | Also write GC lines to stdout |
 
 Multipart requests are allowed `MAX_FILE_SIZE_MB + 1 MiB` of HTTP overhead. The
 application still enforces the logical file-size cap while streaming.
@@ -127,6 +133,83 @@ cd file-upload-server-1.0.0-linux-x86_64-jre25
 ```
 
 See `DEPLOY.md` inside the archive. Maven is not required on the runtime host.
+
+## Docker (Java 27) and JMX
+
+The image is **Eclipse Temurin JRE 27**. It does **not** compile the app: it copies
+the fat JAR from `./package.sh` and runs it. JMX port **9010** is exposed so you
+can attach **VisualVM / jconsole on your machine**.
+
+`start_server.sh` and `run.sh` pass (disable with `JMX_ENABLED=false`):
+
+```
+-Dcom.sun.management.jmxremote=true
+-Dcom.sun.management.jmxremote.port=9010
+-Dcom.sun.management.jmxremote.rmi.port=9010
+-Dcom.sun.management.jmxremote.authenticate=false
+-Dcom.sun.management.jmxremote.ssl=false
+-Dcom.sun.management.jmxremote.local.only=false
+-Dcom.sun.management.jmxremote.host=0.0.0.0
+-Djava.rmi.server.hostname=<JMX_HOSTNAME or POD_IP>
+```
+
+Build the JAR, then the image, and push to **`http://192.168.88.10:5001`**:
+
+```bash
+./package.sh
+chmod +x docker_compile.sh
+./docker_compile.sh
+```
+
+(`docker_compile.sh` runs `package.sh` if the JAR is missing.) Because the
+registry is HTTP, allow it as insecure on the Docker host and on nodes that pull:
+
+```json
+{ "insecure-registries": ["192.168.88.10:5001"] }
+```
+
+Run and connect VisualVM from outside:
+
+```bash
+docker run --rm -p 8080:8080 -p 9010:9010 \
+  -e JMX_HOSTNAME=<this-machine-ip> \
+  192.168.88.10:5001/file-upload-server:1.0.0
+```
+
+In VisualVM / jconsole: `<this-machine-ip>:9010`
+
+## Kubernetes (`perf-home-lab`)
+
+Manifests are under `k8s/` (namespace, Secret, Deployment, Service).
+
+```bash
+kubectl apply -k k8s/
+kubectl -n perf-home-lab get pods,svc
+```
+
+HTTP API (NodePort **30080**):
+
+```bash
+curl -s http://<node-ip>:30080/health
+curl -X POST http://<node-ip>:30080/api/v1/files -F "file=@report.pdf"
+```
+
+VisualVM from your workstation (JMX listen port is 9010 inside the pod):
+
+```bash
+kubectl -n perf-home-lab port-forward svc/file-upload-server 9010:9010
+# VisualVM / jconsole → localhost:9010
+# If RMI fails, set the pod env JMX_HOSTNAME=127.0.0.1 and restart the pod.
+```
+
+Replace the lab encryption key before anything serious:
+
+```bash
+kubectl -n perf-home-lab create secret generic file-upload-secrets \
+  --from-literal=ENCRYPTION_KEY="$(openssl rand -hex 32)" \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n perf-home-lab rollout restart deploy/file-upload-server
+```
 
 ## API examples
 
